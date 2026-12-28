@@ -1,9 +1,10 @@
+import { z } from "zod";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { unstable_dev } from "wrangler";
 test("Bearer and OAuth with PKCE, discovery, key checks and code replay", async (t) => {
-  const worker = await unstable_dev("worker.js", {
+  const worker = await unstable_dev("src/worker.ts", {
     port: 0,
     ip: "127.0.0.1",
     persist: false,
@@ -19,7 +20,7 @@ test("Bearer and OAuth with PKCE, discovery, key checks and code replay", async 
   const base = "http://127.0.0.1:" + worker.port,
     resource = base + "/mcp",
     redirect_uri = "https://example.com/return";
-  async function check(path, status, opts = {}) {
+  async function check(path: string, status: number, opts: RequestInit = {}) {
     const r = await fetch(base + path, { redirect: "manual", ...opts });
 
     if (r.status !== status) throw Error((await r.text()).slice(0, 400));
@@ -28,17 +29,19 @@ test("Bearer and OAuth with PKCE, discovery, key checks and code replay", async 
   await check("/mcp", 401);
   await check("/.well-known/oauth-protected-resource/mcp", 200);
   await check("/.well-known/oauth-authorization-server", 200);
-  const { client_id } = await (
-    await check("/register", 201, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        redirect_uris: [redirect_uri],
-        token_endpoint_auth_method: "none",
-        client_name: "Example",
-      }),
-    })
-  ).json();
+  const { client_id } = z.object({ client_id: z.string() }).parse(
+    await (
+      await check("/register", 201, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          redirect_uris: [redirect_uri],
+          token_endpoint_auth_method: "none",
+          client_name: "Example",
+        }),
+      })
+    ).json(),
+  );
   const code_verifier = "a".repeat(60);
   const path =
     "/authorize?" +
@@ -53,28 +56,56 @@ test("Bearer and OAuth with PKCE, discovery, key checks and code replay", async 
         .update(code_verifier)
         .digest("base64url"),
     });
-  await check(path, 200);
-  const post = (body) => ({
+  const page = await check(path, 200, {
+    headers: { "Accept-Language": "zh-CN,zh;q=0.9" },
+  });
+  assert.equal(page.headers.get("Cache-Control"), "no-store");
+  assert.match(
+    page.headers.get("Content-Security-Policy") ?? "",
+    /frame-ancestors 'none'/,
+  );
+  const html = await page.text();
+  assert.match(html, /连接到 AstrBot/);
+  assert.match(html, /https:\/\/example.com/);
+  assert.doesNotMatch(html, /test-only-123|<script src=/);
+  await check(path, 403, {
+    method: "POST",
+    headers: { Origin: "https://untrusted.example" },
+    body: new URLSearchParams({ key: "test-only-123" }),
+  });
+  const post = (body: Record<string, string>) => ({
     method: "POST",
     body: new URLSearchParams(body),
     headers: { Origin: base },
   });
-  await check(path, 403, post({ key: "wrong" }));
+  const cancel = new URL(
+    (await check(path, 303, post({ action: "deny" }))).headers.get("Location")!,
+  );
+  assert.equal(cancel.searchParams.get("error"), "access_denied");
+  assert.equal(cancel.searchParams.get("state"), "test");
+  assert.ok(!cancel.searchParams.has("code"));
+  const failed = await (
+    await check(path, 403, post({ key: "wrong-value" }))
+  ).text();
+  assert.match(failed, /Incorrect token/);
+  assert.doesNotMatch(failed, /wrong-value|test-only-123/);
   const url = new URL(
     (await check(path, 303, post({ key: "test-only-123" }))).headers.get(
       "Location",
-    ),
+    )!,
   );
   assert.equal(url.searchParams.get("state"), "test");
   const data = post({
     grant_type: "authorization_code",
-    code: url.searchParams.get("code"),
+    code: url.searchParams.get("code")!,
     code_verifier,
     redirect_uri,
     client_id,
     resource,
   });
-  const { access_token } = await (await check("/token", 200, data)).json();
+  const { access_token } = z
+    .object({ access_token: z.string() })
+    .parse(await (await check("/token", 200, data)).json());
   for (const key of [access_token, "test-only-123", "wrong"]) {
     const r = await check("/mcp", key === "wrong" ? 401 : 200, {
       method: "POST",

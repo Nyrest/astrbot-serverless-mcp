@@ -17,4 +17,10 @@ Chat with AstrBot, send messages, and manage your bots from your AI assistant.
 
 Choose **Bearer** and paste your `AUTH_TOKEN`, or choose **OAuth** and enter it when prompted. Only connect assistants you trust.
 
-Try asking “Which bots do I have?”
+## Try asking
+
+- “Which bots are enabled? Are any plugins failing?”
+- “Show my recent chats as Alice and continue the one about travel.”
+- “Find the project group and draft a reminder. Show me before sending.”
+
+If you see a permission error, check the [permissions for your AstrBot key](https://docs.astrbot.app/en/dev/openapi-scopes.html).

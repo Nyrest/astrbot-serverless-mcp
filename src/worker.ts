@@ -1,8 +1,19 @@
-import OAuthProvider from "@cloudflare/workers-oauth-provider";
-import { handleMcp } from "./mcp.js";
+import OAuthProvider, {
+  type OAuthHelpers,
+  authorizationErrorRedirect,
+} from "@cloudflare/workers-oauth-provider";
+import { consent } from "./consent.ts";
+import { handleMcp } from "./mcp.ts";
+
+import { z } from "zod";
+import type { Secrets } from "./client.ts";
+interface Env extends Secrets {
+  OAUTH_KV: KVNamespace;
+  OAUTH_PROVIDER?: OAuthHelpers;
+}
 
 // Bind grants to the current secret so rotation disconnects existing clients.
-async function grantVersion(env) {
+async function grantVersion(env: Secrets) {
   const bytes = await crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(env.AUTH_TOKEN),
@@ -10,55 +21,40 @@ async function grantVersion(env) {
   return btoa(String.fromCharCode(...new Uint8Array(bytes)));
 }
 
-async function matches(value, key) {
+async function matches(value: unknown, key: string) {
   if (typeof value !== "string") return false;
-  const hash = (s) =>
+  const hash = (s: string) =>
     crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
   return crypto.subtle.timingSafeEqual(await hash(value), await hash(key));
 }
 
-async function authorize(request, env) {
+async function authorize(request: Request, env: Env) {
   const url = new URL(request.url);
   if (url.pathname !== "/authorize") return new Response(null, { status: 404 });
   const provider = env.OAUTH_PROVIDER;
+  if (!provider) return new Response(null, { status: 503 });
   let auth;
   try {
     auth = await provider.parseAuthRequest(request);
   } catch {
-    return new Response("Invalid authorization request", { status: 400 });
+    return consent(request, { error: "invalid" });
   }
   if (!auth.codeChallenge || auth.codeChallengeMethod !== "S256")
-    return new Response("Use PKCE with S256", { status: 400 });
+    return consent(request, { error: "pkce" });
 
-  if (request.method === "GET") {
-    const destination = new URL(auth.redirectUri).origin;
-    if (destination === "null") return new Response(null, { status: 400 });
-    const safe = destination.replaceAll("&", "&amp;").replaceAll("<", "&lt;");
-    return new Response(
-      `<!doctype html><meta name="viewport" content="width=device-width">
-<title>Connect to AstrBot</title><h1>Connect to AstrBot</h1>
-<p>Allow <strong>${safe}</strong> to use all permissions of your AstrBot key?
-Only continue if you trust this destination.</p>
-<form method="post"><label>AUTH_TOKEN <input name="key" type="password" required autocomplete="off"></label>
-<button>Allow access</button></form>`,
-      {
-        headers: {
-          "Content-Type": "text/html; charset=utf-8",
-          "Content-Security-Policy":
-            "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
-          "Referrer-Policy": "strict-origin",
-          "Cache-Control": "no-store",
-        },
-      },
-    );
-  }
+  const origin = new URL(auth.redirectUri).origin;
+  if (origin === "null") return consent(request, { error: "invalid" });
+  if (request.method === "GET") return consent(request, { origin });
   if (request.method !== "POST" || request.headers.get("Origin") !== url.origin)
     return new Response(null, { status: 403 });
   const form = await request.formData().catch(() => null);
+  if (form?.get("action") === "deny")
+    return Response.redirect(
+      authorizationErrorRedirect(auth, "access_denied"),
+      303,
+    );
   if (!(await matches(form?.get("key"), env.AUTH_TOKEN)))
-    return new Response("Incorrect AUTH_TOKEN. Go back and try again.", {
-      status: 403,
-    });
+    return consent(request, { origin, incorrect: true });
   const { redirectTo } = await provider.completeAuthorization({
     request: auth,
     userId: "owner",
@@ -71,7 +67,7 @@ Only continue if you trust this destination.</p>
 }
 
 export default {
-  async fetch(request, env, ctx) {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     if (
       ![env.ASTRBOT_API_URL, env.ASTRBOT_API_KEY, env.AUTH_TOKEN].every((s) =>
         s?.trim(),
@@ -86,11 +82,14 @@ export default {
     )
       return new Response(null, { status: 403 });
     const resource = origin + "/mcp";
-    const provider = new OAuthProvider({
+    const provider = new OAuthProvider<Env>({
       apiRoute: "/mcp",
       apiHandler: {
         async fetch(req, bindings, context) {
-          if (context.props?.version !== (await grantVersion(bindings)))
+          if (
+            z.object({ version: z.string() }).safeParse(context.props).data
+              ?.version !== (await grantVersion(bindings))
+          )
             return new Response(null, {
               status: 401,
               headers: { "WWW-Authenticate": 'Bearer error="invalid_token"' },
