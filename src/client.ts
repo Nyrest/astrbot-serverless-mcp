@@ -198,7 +198,25 @@ export class AstrBot {
       throw error;
     });
     if (!response.ok) {
-      await response.body?.cancel();
+      const type = response.headers.get("content-type") ?? "unknown";
+      const ray = response.headers.get("cf-ray");
+      const challenge = response.headers.get("cf-mitigated") === "challenge";
+      const raw = await bytes(response).catch(() => new Uint8Array());
+      const body = new TextDecoder().decode(raw);
+      const value = decode(body);
+      const detail = z.object({ message: z.string() }).safeParse(value);
+      const code = body.match(/error (?:code:?\s*)?(1\d{3})\b/i)?.[1];
+      const reason = challenge
+        ? "Cloudflare challenge"
+        : detail.success
+          ? detail.data.message.slice(0, 240)
+          : code
+            ? "Cloudflare error " + code
+            : type.includes("text/html")
+              ? "HTML response from gateway"
+              : type.includes("text/plain")
+                ? body.slice(0, 160)
+                : "";
       const hints: Record<number, string> = {
         401: "Check ASTRBOT_API_KEY in the deployment.",
         403:
@@ -210,10 +228,16 @@ export class AstrBot {
         429: "Wait before trying again.",
       };
       throw new ApiError(
-        "AstrBot HTTP " +
+        "Upstream HTTP " +
           response.status +
+          " (" +
+          type.split(";")[0] +
+          (ray ? ", Ray " + ray : "") +
+          ")" +
           ". " +
-          (hints[response.status] ?? "Check the request and AstrBot logs."),
+          (reason ||
+            hints[response.status] ||
+            "Check the request and AstrBot logs."),
         response.status,
       );
     }
