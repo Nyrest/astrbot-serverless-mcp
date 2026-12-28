@@ -1,0 +1,30 @@
+{
+  "name": "astrbot-serverless-mcp",
+  "version": "1.0.0",
+  "scripts": {
+    "test": "node --test",
+    "deploy": "wrangler deploy"
+  },
+  "type": "module",
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "^1.5.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "wrangler": "^4.177.0"
+  },
+  "cloudflare": {
+    "bindings": {
+      "ASTRBOT_API_URL": {
+        "description": "Your public HTTPS AstrBot address, such as https://bot.example.com."
+      },
+      "ASTRBOT_API_KEY": {
+        "description": "Create a key in AstrBot under Settings → OpenAPI."
+      },
+      "AUTH_TOKEN": {
+        "description": "Generate a separate long random password and save it for your assistant."
+      }
+    }
+  }
+}
