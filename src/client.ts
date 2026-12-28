@@ -140,7 +140,14 @@ export class AstrBot {
     path: string,
     { query, body, media = "application/json", scope }: Options = {},
   ): Promise<unknown> {
-    const base = new URL(this.env.ASTRBOT_API_URL);
+    let base: URL;
+    try {
+      base = new URL(this.env.ASTRBOT_API_URL);
+    } catch {
+      throw new ApiError(
+        "Invalid URL in ASTRBOT_API_URL. Include the https:// scheme.",
+      );
+    }
     if (
       base.protocol !== "https:" ||
       base.username ||
@@ -183,10 +190,12 @@ export class AstrBot {
             : JSON.stringify(body);
       }
     }
-    const response = await fetch(url, options).catch(() => {
-      throw new ApiError(
-        "AstrBot connection failed. Verify the endpoint. Check the result before retrying a write.",
+    const response = await fetch(url, options).catch((cause: unknown) => {
+      const error = new ApiError(
+        "AstrBot connection failed. Check the result before retrying a write.",
       );
+      error.cause = cause;
+      throw error;
     });
     if (!response.ok) {
       await response.body?.cancel();

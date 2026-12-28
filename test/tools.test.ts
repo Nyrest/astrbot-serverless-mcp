@@ -449,3 +449,42 @@ test("an ambiguous 200 response never counts as successful IM delivery", async (
   );
   assert.equal(requests.length, 1);
 });
+
+test("invalid URL identifies the binding without echoing its value", async () => {
+  await assert.rejects(
+    new AstrBot({ ...env, ASTRBOT_API_URL: "missing-scheme.invalid" }).request(
+      "GET",
+      "/bots",
+    ),
+    /Invalid URL in ASTRBOT_API_URL/,
+  );
+});
+
+test("network failures retain cause and scrub credentials", async (t) => {
+  const { call } = await fixture(t, () => {
+    throw new TypeError(
+      "DNS failure " +
+        env.ASTRBOT_API_KEY +
+        " Bearer secret-value https://example.org/?token=private",
+    );
+  });
+  const result = await call("list_bots");
+  assert.equal(result.isError, true);
+  const text = JSON.stringify(result.content);
+  assert.match(text, /list_bots\/execution.*TypeError: DNS failure/);
+  assert.doesNotMatch(text, /secret-value|private|example\.org/);
+});
+
+test("native runtime errors include the tool and failure phase", async (t) => {
+  const { call } = await fixture(t, () => {
+    const response = ok({});
+    response.body!.getReader();
+    return response;
+  });
+  const result = await call("list_bots");
+  assert.equal(result.isError, true);
+  assert.match(
+    JSON.stringify(result.content),
+    /list_bots\/execution.*TypeError: .*locked/i,
+  );
+});

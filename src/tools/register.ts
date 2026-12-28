@@ -83,9 +83,12 @@ export function registrar(server: McpServer, env: Secrets) {
     spec: Spec<I, O>,
   ) {
     async function execute(raw: unknown): Promise<CallToolResult> {
+      let phase = "input";
       try {
         const args = spec.input.parse(raw);
+        phase = "execution";
         const result = await spec.run(args);
+        phase = "output";
         // Preserve JSON Schema field definitions even when a field is named api_key.
         const structuredContent = spec.output.parse(
           redact(result, env, spec.name !== "describe_operation"),
@@ -95,19 +98,40 @@ export function registrar(server: McpServer, env: Secrets) {
           content: [{ type: "text", text: JSON.stringify(structuredContent) }],
         };
       } catch (error) {
-        let message =
-          "Unexpected AstrBot response. Check the server version and API address.";
-        if (error instanceof ApiError) message = error.message;
-        if (error instanceof z.ZodError)
-          message =
-            "Unexpected AstrBot response. Check the server version. " +
-            error.issues
-              .slice(0, 3)
-              .map((i) => i.path.join(".") + " " + i.message)
-              .join(", ");
+        let detail: string;
+        if (error instanceof z.ZodError) {
+          detail = error.issues
+            .slice(0, 3)
+            .map((i) => (i.path.join(".") || "root") + ": " + i.message)
+            .join(", ");
+        } else if (error instanceof Error) {
+          detail = error.message;
+          if (error.cause instanceof Error)
+            detail +=
+              " (" + error.cause.name + ": " + error.cause.message + ")";
+        } else {
+          detail = typeof error === "string" ? error : "Thrown " + typeof error;
+        }
+        const kind =
+          error instanceof ApiError
+            ? "ApiError"
+            : error instanceof Error
+              ? error.name
+              : "Error";
+        const message = String(redact(kind + ": " + detail, env))
+          .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
+          .replace(/https?:\/\/[^\s"'<>]+/gi, "[URL]")
+          .replace(
+            /(["']?(?:api[_-]?key|password|token|secret|authorization|cookie)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
+            "$1[redacted]",
+          )
+          .replace(/[\r\n]+/g, " ")
+          .slice(0, 800);
         return {
           isError: true,
-          content: [{ type: "text", text: String(redact(message, env)) }],
+          content: [
+            { type: "text", text: `[${spec.name}/${phase}] ${message}` },
+          ],
         };
       }
     }
