@@ -103,8 +103,8 @@ test("Bearer and OAuth with PKCE, discovery, key checks and code replay", async 
     client_id,
     resource,
   });
-  const { access_token } = z
-    .object({ access_token: z.string() })
+  const { access_token, refresh_token } = z
+    .object({ access_token: z.string(), refresh_token: z.string() })
     .parse(await (await check("/token", 200, data)).json());
   for (const key of [access_token, "test-only-123", "wrong"]) {
     const r = await check("/mcp", key === "wrong" ? 401 : 200, {
@@ -118,5 +118,58 @@ test("Bearer and OAuth with PKCE, discovery, key checks and code replay", async 
     });
     if (r.ok) assert.match(await r.text(), /search_operations/);
   }
+  const refreshed = z
+    .object({ access_token: z.string(), refresh_token: z.string() })
+    .parse(
+      await (
+        await check(
+          "/token",
+          200,
+          post({
+            grant_type: "refresh_token",
+            refresh_token,
+            client_id,
+            resource,
+          }),
+        )
+      ).json(),
+    );
+  assert.notEqual(refreshed.access_token, access_token);
+  const authenticated = (token: string) => ({
+    headers: { Authorization: "Bearer " + token },
+  });
+  await check("/mcp", 405, authenticated(refreshed.access_token));
+  await check(
+    "/token",
+    200,
+    post({
+      token: refreshed.refresh_token,
+      token_type_hint: "refresh_token",
+      client_id,
+    }),
+  );
+  await check("/mcp", 401, authenticated(access_token));
+  await check("/mcp", 401, authenticated(refreshed.access_token));
   await check("/token", 400, data);
+  // A simultaneous code exchange must not create two successful grants.
+  const next = new URL(
+    (await check(path, 303, post({ key: "test-only-123" }))).headers.get(
+      "Location",
+    )!,
+  );
+  const exchange = () =>
+    fetch(
+      base + "/token",
+      post({
+        grant_type: "authorization_code",
+        code: next.searchParams.get("code")!,
+        code_verifier,
+        redirect_uri,
+        client_id,
+        resource,
+      }),
+    );
+  const responses = await Promise.all([exchange(), exchange()]);
+  assert.deepEqual(responses.map((r) => r.status).sort(), [200, 400]);
+  for (const response of responses) await response.body?.cancel();
 });

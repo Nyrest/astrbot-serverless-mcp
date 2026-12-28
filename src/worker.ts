@@ -7,8 +7,14 @@ import { handleMcp } from "./mcp.ts";
 
 import { z } from "zod";
 import type { Secrets } from "./client.ts";
+import { oauthStore, type OAuthState } from "./oauth-store.ts";
+export { OAuthState } from "./oauth-store.ts";
+
 interface Env extends Secrets {
-  OAUTH_KV: KVNamespace;
+  OAUTH_STATE: DurableObjectNamespace<OAuthState>;
+}
+interface OAuthEnv extends Secrets {
+  OAUTH_KV: ReturnType<typeof oauthStore>;
   OAUTH_PROVIDER?: OAuthHelpers;
 }
 
@@ -28,7 +34,7 @@ async function matches(value: unknown, key: string) {
   return crypto.subtle.timingSafeEqual(await hash(value), await hash(key));
 }
 
-async function authorize(request: Request, env: Env) {
+async function authorize(request: Request, env: OAuthEnv) {
   const url = new URL(request.url);
   if (url.pathname !== "/authorize") return new Response(null, { status: 404 });
   const provider = env.OAUTH_PROVIDER;
@@ -81,8 +87,16 @@ export default {
       request.headers.get("Origin") !== origin
     )
       return new Response(null, { status: 403 });
+    // The static credential never needs an OAuth lookup, even if it contains colons.
+    if (pathname === "/mcp" && request.method !== "OPTIONS") {
+      const token = /^Bearer[ \t]+([^\s,]+)$/i.exec(
+        request.headers.get("Authorization") ?? "",
+      )?.[1];
+      if (token && (await matches(token, env.AUTH_TOKEN)))
+        return handleMcp(request, env);
+    }
     const resource = origin + "/mcp";
-    const provider = new OAuthProvider<Env>({
+    const provider = new OAuthProvider<OAuthEnv>({
       apiRoute: "/mcp",
       apiHandler: {
         async fetch(req, bindings, context) {
@@ -102,11 +116,11 @@ export default {
       tokenEndpoint: "/token",
       clientRegistrationEndpoint: "/register",
       resourceMetadata: { resource },
-      resolveExternalToken: async ({ token }) =>
-        (await matches(token, env.AUTH_TOKEN))
-          ? { props: { version: await grantVersion(env) }, audience: resource }
-          : null,
     });
-    return provider.fetch(request, { ...env }, ctx);
+    return provider.fetch(
+      request,
+      { ...env, OAUTH_KV: oauthStore(env.OAUTH_STATE) },
+      ctx,
+    );
   },
 };

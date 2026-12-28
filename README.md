@@ -17,6 +17,8 @@ Chat with AstrBot, send messages, and manage your bots from your AI assistant.
 
 Choose **Bearer** and paste your `AUTH_TOKEN`, or choose **OAuth** and enter it when prompted. Only connect assistants you trust.
 
+Upgrading from the KV version? Reconnect OAuth clients once. Your Bearer token stays the same.
+
 ## Try asking
 
 - “Which bots are enabled? Are any plugins failing?”
